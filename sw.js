@@ -1,7 +1,7 @@
 // Service worker: guarda la app en caché para que funcione sin internet.
-const CACHE = "polar-h10-v2";
+const CACHE = "humantrack-pulso-v2";
 const FILES = ["./", "./index.html", "./manifest.webmanifest",
-  "./icon-192.png", "./icon-512.png", "./maskable-512.png", "./apple-touch-icon.png"];
+  "./icon-192.png", "./icon-512.png", "./maskable-512.png", "./apple-touch-icon.png", "./ht-figura.jpg", "./intro.m4a"];
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
