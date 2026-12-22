@@ -1,5 +1,5 @@
 // Service worker: guarda la app en caché para que funcione sin internet.
-const CACHE = "humantrack-pulso-v2";
+const CACHE = "humantrack-pulso-v3";
 const FILES = ["./", "./index.html", "./manifest.webmanifest",
   "./icon-192.png", "./icon-512.png", "./maskable-512.png", "./apple-touch-icon.png", "./ht-figura.jpg", "./intro.m4a"];
 

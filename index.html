@@ -153,6 +153,9 @@
   .chip.add { color:var(--amber); border-style:dashed; background:transparent; }
   .chip .x { margin-left:8px; opacity:.6; }
   .toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:var(--card2); border:1px solid var(--line); padding:12px 18px; border-radius:12px; z-index:120; font-weight:700; box-shadow:0 10px 30px rgba(0,0,0,.4); }
+  .cbanner { position:fixed; left:0; right:0; bottom:0; z-index:60; margin:0; box-shadow:0 -8px 24px rgba(0,0,0,.4); padding:12px 18px; font-size:15px; line-height:1.4; }
+  .cbanner.warn { background:#5a2a12; border-bottom:2px solid var(--flame); }
+  .cbanner.info { background:#1d3557; border-bottom:2px solid var(--z1); }
   #unsupported { margin:16px 18px 0; padding:12px 16px; border-radius:12px; background:rgba(255,74,61,.15); border:1px solid rgba(255,74,61,.4); }
 </style>
 </head>
@@ -182,6 +185,7 @@
 })();
 </script>
 
+<div id="connBanner" class="hidden"></div>
 <div id="unsupported" class="hidden">Este navegador no puede usar Bluetooth. Abre la app en <b>Google Chrome</b> en tu tablet Android.</div>
 
 <!-- ================= USUARIOS ================= -->
@@ -593,14 +597,26 @@ function parseHR(dv) {
   return { bpm, rr };
 }
 function setBle(state, text) { $("bleStatus").className = state; $("bleText").textContent = text; }
+let wantConn = false, reconnecting = false, connectedAt = 0, lastDataT = 0, shortDrops = 0, isDemo = false;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function banner(html, kind) {
+  const el = $("connBanner");
+  if (!html) { el.classList.add("hidden"); return; }
+  el.innerHTML = html; el.className = "cbanner " + (kind || ""); 
+}
 async function connect() {
   if (!navigator.bluetooth) return toast("Abre la app en Google Chrome");
   try {
     setBle("wait", "Buscando…");
     device = await navigator.bluetooth.requestDevice({ filters: [{ services: ["heart_rate"] }, { namePrefix: "Polar" }], optionalServices: ["heart_rate", "battery_service"] });
     device.addEventListener("gattserverdisconnected", onDisconnected);
-    userDisconnect = false; await openGatt();
-  } catch (e) { setBle("", e.name === "NotFoundError" ? "Polar desconectado" : "Error: " + e.message); }
+    wantConn = true; userDisconnect = false; shortDrops = 0;
+    await openGatt();
+  } catch (e) {
+    if (device?.gatt?.connected) return;
+    if (wantConn && device) return reconnectLoop();
+    setBle("", e.name === "NotFoundError" ? "Polar desconectado" : "Error: " + e.message);
+  }
 }
 async function openGatt() {
   setBle("wait", "Conectando…");
@@ -608,32 +624,51 @@ async function openGatt() {
   hrChar = await (await server.getPrimaryService("heart_rate")).getCharacteristic("heart_rate_measurement");
   hrChar.addEventListener("characteristicvaluechanged", onHR);
   await hrChar.startNotifications();
-  try { const b = await (await server.getPrimaryService("battery_service")).getCharacteristic("battery_level"); $("bat").textContent = "· 🔋" + (await b.readValue()).getUint8(0) + "%"; } catch {}
-  setBle("on", device.name || "Polar conectado");
+  connectedAt = Date.now(); lastDataT = Date.now();
+  setBle("on", device.name || "Polar conectado"); banner(null);
   $("connect").classList.add("hidden"); $("disconnect").classList.remove("hidden");
   $("recStart").disabled = false; $("vStart").disabled = false;
   if (!wantWake) setWake(true);
   tone([880, 1320]);
+  // La batería se lee después y sin bloquear: si falla, no afecta la conexión
+  setTimeout(async () => { try { if (!device?.gatt?.connected) return; const b = await (await device.gatt.getPrimaryService("battery_service")).getCharacteristic("battery_level"); $("bat").textContent = "· 🔋" + (await b.readValue()).getUint8(0) + "%"; } catch {} }, 4000);
 }
-async function onDisconnected() {
+function onDisconnected() {
   $("bpm").textContent = "--"; lastBpm = 0;
-  if (!userDisconnect && device) {           // se cortó solo: reintenta
-    for (let i = 1; i <= 5; i++) {
-      setBle("wait", `Reconectando (${i}/5)…`);
-      await new Promise(r => setTimeout(r, 1500 * i));
-      try { await openGatt(); toast("Polar reconectado"); return; } catch {}
-    }
-  }
-  setBle("", "Polar desconectado"); $("bat").textContent = "";
+  if (connectedAt && Date.now() - connectedAt < 60000) shortDrops++; else shortDrops = 0;
+  connectedAt = 0;
+  if (wantConn && !userDisconnect) { reconnectLoop(); return; }
+  setBle("", "Polar desconectado"); $("bat").textContent = ""; banner(null);
   $("connect").classList.remove("hidden"); $("disconnect").classList.add("hidden");
   if (!rec) $("recStart").disabled = true;
   if (!vtest) $("vStart").disabled = true;
   $("zpill").textContent = "Conecta tu Polar"; $("zpill").style.background = ""; $("zpill").style.color = "";
 }
+const PAIR_HELP = `<b>El Polar se está desconectando una y otra vez.</b> Casi siempre es porque la tablet pide <b>vincularlo</b> y la ventana se cierra. Cuando aparezca “¿Vincular con Polar H10?”, toca <b>Vincular</b>. O hazlo una sola vez en <b>Ajustes → Bluetooth</b> con la banda puesta. Cierra también Polar Flow/Beat si están abiertos.`;
+async function reconnectLoop() {
+  if (reconnecting || !device) return;
+  reconnecting = true; let n = 0;
+  while (wantConn && !userDisconnect && !device.gatt.connected) {
+    n++;
+    setBle("wait", `Reconectando… (${n})`);
+    banner((rec ? "⚠ <b>Se perdió la señal del Polar.</b> La grabación sigue; vuelve sola en cuanto reconecte. " : "⚠ <b>Se perdió la señal del Polar.</b> Reconectando… ") + (shortDrops >= 2 ? "<br>" + PAIR_HELP : "<br>Mantén la app abierta y la banda puesta y húmeda."), "warn");
+    if (document.visibilityState === "visible") { try { await openGatt(); if (n > 1 || rec) toast("Polar reconectado"); break; } catch {} }
+    await sleep(Math.min(1000 * n, 5000));
+  }
+  reconnecting = false;
+  if (shortDrops >= 2 && device?.gatt?.connected) banner("ℹ " + PAIR_HELP + " <span class='muted'>(toca para cerrar)</span>", "info");
+}
+// Vigilante: si el Polar deja de mandar datos 15 s, se fuerza una reconexión limpia
+setInterval(() => {
+  if (isDemo || !wantConn || reconnecting || !device?.gatt?.connected) return;
+  if (Date.now() - lastDataT > 15000) { try { device.gatt.disconnect(); } catch {} }
+}, 2000);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && wantConn && device && !device.gatt.connected) reconnectLoop(); });
 $("connect").onclick = connect;
-$("disconnect").onclick = () => { userDisconnect = true; device?.gatt?.connected && device.gatt.disconnect(); };
+$("connBanner").onclick = () => { if ($("connBanner").classList.contains("info")) banner(null); };
+$("disconnect").onclick = () => { wantConn = false; userDisconnect = true; if (device?.gatt?.connected) device.gatt.disconnect(); else onDisconnected(); };
 
-function onHR(e) { const { bpm, rr } = parseHR(e.target.value); handleBeat(bpm, rr, Date.now()); }
+function onHR(e) { lastDataT = Date.now(); const { bpm, rr } = parseHR(e.target.value); handleBeat(bpm, rr, Date.now()); }
 function handleBeat(bpm, rrs, t) {
   if (bpm > 0) { live.hr.push([t, bpm]); lastBpm = bpm; }
   rrs.forEach(r => live.rr.push([t, r]));
@@ -980,7 +1015,7 @@ addEventListener("beforeunload", e => { if (rec) { e.preventDefault(); e.returnV
 /* ================= Demo (para probar sin sensor: añade ?demo a la dirección) ================= */
 window.htDemo = function () {
   let base = 68, t = 0;
-  device = { gatt: { connected: true, disconnect() {} } };
+  isDemo = true; device = { gatt: { connected: true, disconnect() {} } };
   setBle("on", "Demo"); $("recStart").disabled = false; $("vStart").disabled = false; $("connect").classList.add("hidden");
   setInterval(() => { t++; base += Math.sin(t / 30) * 1.6 + (Math.random() - .45) * 1.8; base = Math.max(55, Math.min(188, base));
     const bpm = Math.round(base), rr = 60000 / bpm + (Math.random() - .5) * 60; handleBeat(bpm, [rr], Date.now()); }, 1000);
